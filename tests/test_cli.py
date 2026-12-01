@@ -20,7 +20,34 @@ AUDIT_CLAUSES = (
     "changes/diff and tests you independently verified",
     "do not delegate it, briefly explain why",
     "unless `run_task` actually succeeded",
+    "`run_task.paths`",
+    "excluding the whole project",
+    "read-only discovery",
+    "inspect, edit, and test through tool calls first",
 )
+
+POLICY_2_1_1 = """OpenCode delegation policy:
+
+- The client remains the orchestrator and is responsible for scope, safety, review,
+  and the final answer.
+- Delegate only bounded routine coding tasks suitable for the local worker.
+- Before calling OpenCode, explicitly tell the user that delegation is starting.
+- Before delegation, record baseline `git status --short` and relevant `git diff`;
+  explicitly note when the project is not a Git repository.
+- Use exactly: `run_task` → poll `task_status` → `inspect_changes` → review every
+  change → run independent relevant tests.
+- After `run_task`, report the returned task ID. After completion, report the final
+  task status and which changes/diff and tests you independently verified.
+- If a task fits this policy but you do not delegate it, briefly explain why.
+- Never claim OpenCode was used unless `run_task` actually succeeded and returned
+  a task ID.
+- Never run a second worker task while one is queued, running, or cancelling.
+- Never delegate secrets, credentials, production access, deploys, destructive
+  operations, commits, pushes, Git history changes, or ambiguous security decisions.
+- Give the worker narrow scope, acceptance criteria, relevant paths, and tests.
+- Treat the worker report as evidence, not proof. Preserve unrelated user changes,
+  and fix or revert unacceptable worker output.
+"""
 
 
 def run_cli(home: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -32,7 +59,7 @@ def run_cli(home: Path, *args: str, check: bool = True) -> subprocess.CompletedP
 
 def test_help_version_generic(tmp_path: Path) -> None:
     assert "serve" in run_cli(tmp_path, "--help").stdout
-    assert "2.1.1" in run_cli(tmp_path, "--version").stdout
+    assert "2.1.2" in run_cli(tmp_path, "--version").stdout
     init_help = run_cli(tmp_path, "init", "--help").stdout
     assert "--client CLIENT" in init_help
     assert "Default: all." in init_help
@@ -261,7 +288,7 @@ def test_init_upgrades_old_policy_once_and_preserves_user_text(
     frontmatter = "---\nalwaysApply: true\n---\n" if client == "cursor" else ""
     target.write_text(
         f"{frontmatter}# User text before\n\n{begin}\n"
-        "OpenCode run_task task_status inspect_changes old policy\n"
+        f"{POLICY_2_1_1}"
         f"{end}\n\n# User text after\n"
     )
 
@@ -280,9 +307,16 @@ def test_init_upgrades_old_policy_once_and_preserves_user_text(
     assert list(target.parent.glob(f"{target.name}.backup-*")) == backups
 
 
-@pytest.mark.parametrize("client", ["claude", "codex"])
+@pytest.mark.parametrize(
+    ("client", "relative"),
+    [
+        ("cursor", ".cursor/rules/opencode-orchestrator.mdc"),
+        ("claude", "CLAUDE.md"),
+        ("codex", "AGENTS.md"),
+    ],
+)
 def test_setup_with_policy_includes_audit_clauses(
-    tmp_path: Path, client: str
+    tmp_path: Path, client: str, relative: str
 ) -> None:
     project = tmp_path / client
     project.mkdir()
@@ -294,7 +328,6 @@ def test_setup_with_policy_includes_audit_clauses(
         str(project),
         "--with-policy",
     )
-    relative = "CLAUDE.md" if client == "claude" else "AGENTS.md"
     policy = (project / relative).read_text()
     assert all(clause in policy for clause in AUDIT_CLAUSES)
 

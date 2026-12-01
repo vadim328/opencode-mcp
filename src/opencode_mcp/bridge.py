@@ -195,6 +195,11 @@ class Bridge:
         candidate = Path(relative)
         if candidate.is_absolute():
             raise ValueError(f"path must be project-relative: {relative!r}")
+        current = self.root
+        for part in candidate.parts:
+            current /= part
+            if current.is_symlink():
+                raise ValueError(f"path must not traverse a symlink: {relative!r}")
         resolved = (self.root / candidate).resolve(strict=False)
         try:
             resolved.relative_to(self.root)
@@ -392,8 +397,10 @@ SUMMARY, FILES CHANGED, TESTS, RISKS/FOLLOW-UPS.
             "--archived",
             "--title",
             f"mcp-{task_id}",
-            worker_prompt,
         ]
+        for path in paths:
+            command.extend(["--file", path])
+        command.append(worker_prompt)
         try:
             process = await asyncio.create_subprocess_exec(
                 *command,

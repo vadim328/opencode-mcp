@@ -32,6 +32,14 @@ POLICY_TEXT = """OpenCode delegation policy:
 - The client remains the orchestrator and is responsible for scope, safety, review,
   and the final answer.
 - Delegate only bounded routine coding tasks suitable for the local worker.
+- When relevant project-relative files are known, always pass them through
+  `run_task.paths`; keep paths narrow and relevant, excluding the whole project,
+  secrets, generated output, and vendor files.
+- If paths are unknown, first find the relevant files locally or delegate narrow
+  read-only discovery; never send a vague whole-project task.
+- Instruct the worker to inspect, edit, and test through tool calls first, then
+  provide detailed explanation and its final report after changes are complete,
+  so it does not exhaust the output limit before its first tool call.
 - Before calling OpenCode, explicitly tell the user that delegation is starting.
 - Before delegation, record baseline `git status --short` and relevant `git diff`;
   explicitly note when the project is not a Git repository.
@@ -443,6 +451,14 @@ def init_project(
 
 
 def setup_policy(client: str, project: Path | None, dry_run: bool) -> dict[str, Any]:
+    if client == "cursor":
+        if project is not None:
+            return setup_cursor_policy(project, dry_run)
+        return {
+            "changed": False,
+            "skipped": True,
+            "reason": "Cursor global User Rules are UI-managed; use project mode.",
+        }
     if client == "claude":
         path = (
             project / "CLAUDE.md"
@@ -457,12 +473,6 @@ def setup_policy(client: str, project: Path | None, dry_run: bool) -> dict[str, 
                 "reason": "No reliable documented global AGENTS.md location; use project mode.",
             }
         path = project / "AGENTS.md"
-    else:
-        return {
-            "changed": False,
-            "skipped": True,
-            "reason": "Cursor global User Rules are UI-managed; MCP only.",
-        }
     return merge_policy(path, dry_run)
 
 

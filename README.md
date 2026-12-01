@@ -151,6 +151,22 @@ Policy guidance is not hard runtime enforcement: the MCP server cannot force a
 client to follow instructions. The generated policy nevertheless requires this
 audit language so users can identify and verify claimed OpenCode use.
 
+When the relevant files are known, scope the task with project-relative
+`paths`:
+
+```json
+{
+  "prompt": "Update validation and its focused tests",
+  "timeout_seconds": 1800,
+  "paths": ["src/validation.py", "tests/test_validation.py"]
+}
+```
+
+Each accepted path maps to an OpenCode `run --file PATH` (`-f`) argument. Paths
+must remain inside the project and must not traverse symlinks. Keep the list
+narrow: do not attach the whole project, secrets, generated output, or vendor
+trees. OpenCode 2.4.3 supports `--file`; it has no `--attach` flag.
+
 ## Use in new projects
 
 Project MCP files are not required after global MCP setup:
@@ -276,6 +292,10 @@ rm -rf ~/.local/share/opencode-mcp/venv
   server can normalize paths to the repository top-level.
 - **Provider/model check fails:** start the local provider, verify its endpoint
   and loaded model, and rerun `doctor` with matching `--endpoint` and `--model`.
+- **Worker reaches its output limit before editing:** provide narrow `paths` and
+  instruct it to inspect, edit, and run tests through tool calls before giving a
+  detailed explanation or final report. If relevant paths are not yet known,
+  find them first or delegate a narrow read-only discovery task.
 
 ## Migration from the one-file installation
 

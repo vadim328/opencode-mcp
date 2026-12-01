@@ -93,6 +93,11 @@ async def test_handshake_lock_cancel_timeout_path_and_output(tmp_path: Path) -> 
             "inspect_changes",
             "cancel_task",
         }
+        run_schema = next(tool for tool in tools.tools if tool.name == "run_task")
+        assert run_schema.inputSchema["properties"]["paths"]["anyOf"][0] == {
+            "items": {"type": "string"},
+            "type": "array",
+        }
         inspect = payload(await session1.call_tool("inspect_changes", {}))
         assert inspect["project_root"] == str(root.resolve())
         assert Path(inspect["state_directory"]).is_relative_to(state)
@@ -136,6 +141,56 @@ async def test_handshake_lock_cancel_timeout_path_and_output(tmp_path: Path) -> 
         path.stat().st_mode & 0o077 == 0
         for path in state.glob("projects/*/tasks/*.json")
     )
+
+
+@pytest.mark.asyncio
+async def test_paths_are_validated_and_mapped_to_opencode_file_flags(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "project"
+    (root / "src").mkdir(parents=True)
+    (root / "tests").mkdir()
+    (root / "src" / "app.py").write_text("pass\n")
+    (root / "tests" / "test_app.py").write_text("def test_app(): pass\n")
+    (root / "linked.py").symlink_to(root / "src" / "app.py")
+    capture = tmp_path / "argv.json"
+    fake = tmp_path / "opencode"
+    fake.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, os, sys\n"
+        "with open(os.environ['CAPTURE'], 'w') as stream:\n"
+        "    json.dump(sys.argv[1:], stream)\n"
+    )
+    fake.chmod(0o700)
+    monkeypatch.setenv("CAPTURE", str(capture))
+    monkeypatch.setenv("OPENCODE_MCP_STATE_HOME", str(tmp_path / "state"))
+    bridge = Bridge(root, fake)
+
+    with pytest.raises(ValueError, match="project-relative"):
+        bridge._validate_paths([str(root / "src" / "app.py")])
+    with pytest.raises(ValueError, match="escapes project root"):
+        bridge._validate_paths(["../outside.py"])
+    with pytest.raises(ValueError, match="must not traverse a symlink"):
+        bridge._validate_paths(["linked.py"])
+
+    started = await bridge.run_task(
+        "Update the app",
+        paths=["src/./app.py", "tests/test_app.py"],
+    )
+    deadline = asyncio.get_running_loop().time() + 5
+    while asyncio.get_running_loop().time() < deadline:
+        status = await bridge.task_status(started["task_id"])
+        if status["status"] in {"succeeded", "failed"}:
+            break
+        await asyncio.sleep(0.05)
+    assert status["status"] == "succeeded"
+    assert status["paths"] == ["src/app.py", "tests/test_app.py"]
+
+    argv = json.loads(capture.read_text())
+    assert "--attach" not in argv
+    assert [
+        argv[index + 1] for index, value in enumerate(argv) if value == "--file"
+    ] == ["src/app.py", "tests/test_app.py"]
 
 
 def test_crash_releases_fcntl_lock(tmp_path: Path) -> None:
