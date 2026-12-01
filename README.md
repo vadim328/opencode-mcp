@@ -3,54 +3,141 @@
 Installable user-local Python package that exposes exactly four MCP tools:
 `run_task`, `task_status`, `inspect_changes`, and `cancel_task`.
 
-## Install
+## Prerequisites
 
-Build and install into an isolated environment:
+- Python 3.10 or newer.
+- The [OpenCode CLI](https://opencode.ai/) available as `opencode`.
+- A model provider supported by OpenCode. The setup command below configures an
+  LM Studio-compatible endpoint. Ollama and other providers can be used by
+  configuring them in OpenCode directly; `opencode-mcp setup opencode` does not
+  configure those providers.
+- One or more supported MCP clients: Cursor, Claude Code, or Codex CLI.
+
+Start the local model server and load the selected model before running
+diagnostics or delegating work.
+
+## Install from GitHub
+
+The recommended installation is an isolated
+[pipx](https://pipx.pypa.io/) environment:
 
 ```sh
-python -m build
-python -m venv ~/.local/share/opencode-mcp/venv
-~/.local/share/opencode-mcp/venv/bin/pip install dist/opencode_mcp-*.whl
+pipx install git+https://github.com/vadim328/opencode-mcp.git
+pipx ensurepath
+```
+
+Restart the shell after `pipx ensurepath`, then verify:
+
+```sh
+opencode-mcp --version
+```
+
+If `pipx` is unavailable, an equivalent manual virtual environment is:
+
+```sh
+python3 -m venv ~/.local/share/opencode-mcp/venv
+~/.local/share/opencode-mcp/venv/bin/pip install \
+  git+https://github.com/vadim328/opencode-mcp.git
+mkdir -p ~/.local/bin
 ln -sf ~/.local/share/opencode-mcp/venv/bin/opencode-mcp ~/.local/bin/opencode-mcp
 ```
 
-No runtime files are loaded from a project. Persistent task state remains under
-`~/Library/Application Support/opencode-mcp/projects/<root-hash>/` on macOS.
-
-## Setup
+Make sure `~/.local/bin` is on `PATH`; for example, add this to the shell
+profile and restart the shell:
 
 ```sh
-opencode-mcp setup cursor --global
-opencode-mcp setup claude --global
-opencode-mcp setup codex --global
-opencode-mcp setup all
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+## First-time setup
+
+Configure OpenCode for the default LM Studio model and endpoint, then configure
+the MCP clients you use:
+
+```sh
 opencode-mcp setup opencode \
   --model lmstudio/qwen3-coder-30b-a3b-instruct \
   --endpoint http://127.0.0.1:1234/v1
+
+opencode-mcp setup cursor --global
+opencode-mcp setup claude --global --with-policy
+opencode-mcp setup codex --global
 ```
 
-Use `--project PATH` instead of `--global` for project scope. All setup commands
-support `--dry-run`. Existing JSON/TOML settings and unrelated MCP servers are
-preserved; a timestamped adjacent backup is created before each real change.
-
 Cursor global setup writes `~/.cursor/mcp.json` and resolves the workspace using
-the MCP `roots/list` capability. (Cursor does not reliably expand
-`${workspaceFolder}` in user-level MCP configuration.) Claude global setup writes
-the documented user-scoped `~/.claude.json`; Claude passes `CLAUDE_PROJECT_DIR`
-to the server. Codex setup writes only a marked table inside the documented
-`~/.codex/config.toml`.
+the MCP `roots/list` capability. Cursor does not reliably expand
+`${workspaceFolder}` in user-level MCP configuration. Claude global setup writes
+the documented user-scoped `~/.claude.json`; Claude passes
+`CLAUDE_PROJECT_DIR` to the server. Codex global setup writes a managed table
+inside `~/.codex/config.toml`.
 
-Optional orchestration policy:
+Codex has no reliable documented global `AGENTS.md` location, so global setup
+installs MCP access but not orchestration policy. Add policy to a specific
+project with:
 
 ```sh
-opencode-mcp setup claude --global --with-policy
 opencode-mcp setup codex --project /path/to/repo --with-policy
 ```
 
-Claude policy is merged into `~/.claude/CLAUDE.md` with managed markers. Codex
-policy is only installed project-locally in `AGENTS.md`; no undocumented global
-rules path is invented. Cursor User Rules are UI-managed, so setup changes only
-MCP configuration.
+To configure all three clients globally and configure OpenCode in one command:
+
+```sh
+opencode-mcp setup all
+```
+
+`setup all` configures Cursor, Claude, and Codex at global scope, then applies
+the default LM Studio OpenCode configuration. It does not install policy unless
+`--with-policy` is supplied; at global scope policy can only be installed for
+Claude. Use `--model` and `--endpoint` to override the OpenCode defaults.
+
+Use `--project PATH` instead of `--global` for project-scoped client
+configuration. Setup commands support `--dry-run`. Existing JSON/TOML settings
+and unrelated MCP servers are preserved, and a timestamped adjacent backup is
+created before each real change.
+
+## MCP access and orchestration policy
+
+MCP configuration gives a client access to the four tools. Policy tells the
+client when and how to delegate safely; these are separate concerns.
+
+- Claude `--with-policy` merges a managed block into global
+  `~/.claude/CLAUDE.md` or project `CLAUDE.md`.
+- Codex policy is supported only in a project's `AGENTS.md`.
+- Cursor User Rules are managed through the Cursor UI. `opencode-mcp` never
+  changes them automatically; add equivalent delegation rules in
+  **Settings → Cursor Settings → Rules** if desired.
+
+## Use in new projects
+
+No project files are required after global MCP setup:
+
+- Cursor: open the project folder.
+- Claude Code: run `cd /path/to/project && claude`.
+- Codex CLI: run `cd /path/to/project && codex`.
+
+The server uses the client's single local workspace root when available,
+Claude's `CLAUDE_PROJECT_DIR`, or the launch directory. A Git repository is
+recommended because a detected working directory is normalized to its Git
+top-level.
+
+## Verify the installation
+
+```sh
+opencode-mcp status
+cd /path/to/project
+opencode-mcp doctor --client all
+```
+
+`status` reports the package, OpenCode, and global client configuration.
+`doctor` checks the package, OpenCode, configured LM Studio endpoint/model,
+worker agent, MCP handshake, and client configuration. In Cursor, reload the
+window after setup, then open **Settings → MCP** and confirm that
+`opencode-worker` is enabled and exposes exactly:
+
+- `run_task`
+- `task_status`
+- `inspect_changes`
+- `cancel_task`
 
 ## Server and compatibility
 
@@ -63,28 +150,78 @@ When `--project-root` is omitted the server first honors
 `OPENCODE_MCP_PROJECT_ROOT`, `CLAUDE_PROJECT_DIR`, or legacy `PROJECT_ROOT`.
 Otherwise it asks the connected MCP client for its roots when a tool is invoked.
 Exactly one local file root is required. If roots are unsupported, a non-home
-launch directory is used (and normalized to its Git top-level when applicable).
+launch directory is used and normalized to its Git top-level when applicable.
 The home directory, filesystem root, remote roots, and ambiguous multi-root
 sessions are rejected rather than guessed.
 
-## Generic clients and diagnostics
+No runtime files are loaded from a project. Persistent task state remains under
+the user's application-data directory.
+
+## Generic MCP clients
 
 ```sh
-opencode-mcp config generic
 opencode-mcp config generic --json
-opencode-mcp status
-opencode-mcp doctor --client all --project-root /path/to/repo
 ```
 
-The generic config launches `opencode-mcp serve`; start the client in the
-workspace or add `--project-root /absolute/path`.
+Copy the resulting `opencode-worker` entry into the client's MCP configuration.
+It launches `opencode-mcp serve`; start the client in the workspace, provide
+`CLAUDE_PROJECT_DIR`, or append `--project-root /absolute/path` to its arguments.
 
-Remove only this package's server entry:
+## Update and remove
+
+Upgrade a pipx installation:
+
+```sh
+pipx upgrade opencode-mcp
+```
+
+If the direct Git URL is not retained by the installed pipx version, reinstall
+from it:
+
+```sh
+pipx install --force git+https://github.com/vadim328/opencode-mcp.git
+```
+
+Remove only this package's global server entries:
 
 ```sh
 opencode-mcp remove cursor --global --yes
-opencode-mcp uninstall-config codex --project /path/to/repo --yes
+opencode-mcp remove claude --global --yes
+opencode-mcp remove codex --global --yes
 ```
+
+For project-scoped configuration, replace `--global` with
+`--project /path/to/repo`. `uninstall-config` is an alias of `remove`. These
+commands remove only the managed MCP entry; they do not remove policy blocks.
+
+Then uninstall a pipx installation:
+
+```sh
+pipx uninstall opencode-mcp
+```
+
+For the manual virtual-environment installation, remove its launcher and
+environment after removing client configuration:
+
+```sh
+rm ~/.local/bin/opencode-mcp
+rm -rf ~/.local/share/opencode-mcp/venv
+```
+
+## Troubleshooting
+
+- **`opencode-mcp: command not found`:** run `pipx ensurepath`, restart the
+  shell, and confirm `~/.local/bin` is on `PATH`.
+- **Cursor does not show the server:** reload the Cursor window after setup,
+  then check **Settings → MCP**.
+- **Wrong project or root error:** open or launch the client from the project
+  root. Exactly one local root is required; ambiguous multi-root workspaces are
+  rejected. Use project-scoped setup or `--project-root` when the client cannot
+  provide a root.
+- **Nested working directory:** initialize or use a Git repository so the
+  server can normalize paths to the repository top-level.
+- **Provider/model check fails:** start the local provider, verify its endpoint
+  and loaded model, and rerun `doctor` with matching `--endpoint` and `--model`.
 
 ## Migration from the one-file installation
 
