@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "opencode-mcp"
-version = "2.1.0"
+version = "2.1.1"
 description = "Safe user-local OpenCode worker bridge for MCP clients"
 readme = "README.md"
 requires-python = ">=3.10"

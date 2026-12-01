@@ -137,6 +137,20 @@ client when and how to delegate safely; these are separate concerns.
   `.cursor/rules/opencode-orchestrator.mdc`; it never creates project
   `.cursor/mcp.json`.
 
+### Visible delegation audit
+
+The managed policies require the client to make OpenCode use visible to the
+user. Before delegation, it announces that delegation is starting. A real
+delegation follows the MCP call chain `run_task` → `task_status` →
+`inspect_changes`: the client reports the task ID returned by `run_task`, the
+final task status, and the changes/diff and tests it independently verified. It
+must not claim that OpenCode was used unless `run_task` succeeded and returned a
+task ID. If suitable work is not delegated, the client briefly explains why.
+
+Policy guidance is not hard runtime enforcement: the MCP server cannot force a
+client to follow instructions. The generated policy nevertheless requires this
+audit language so users can identify and verify claimed OpenCode use.
+
 ## Use in new projects
 
 Project MCP files are not required after global MCP setup:
@@ -147,6 +161,13 @@ Project MCP files are not required after global MCP setup:
 
 Run `opencode-mcp init` when you want the supported clients to apply the managed
 delegation workflow automatically in that project.
+
+After upgrading the package, rerun init to update existing managed policies
+without duplicating blocks:
+
+```sh
+opencode-mcp init /path/to/project --client all
+```
 
 The server uses the client's single local workspace root when available,
 Claude's `CLAUDE_PROJECT_DIR`, or the launch directory. A Git repository is

@@ -13,6 +13,15 @@ from opencode_mcp.configuration import SERVER_NAME
 
 COMMAND = os.environ.get("OPENCODE_MCP_TEST_COMMAND", "opencode-mcp")
 
+AUDIT_CLAUSES = (
+    "delegation is starting",
+    "report the returned task ID",
+    "report the final",
+    "changes/diff and tests you independently verified",
+    "do not delegate it, briefly explain why",
+    "unless `run_task` actually succeeded",
+)
+
 
 def run_cli(home: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
     env = {**os.environ, "HOME": str(home)}
@@ -23,7 +32,7 @@ def run_cli(home: Path, *args: str, check: bool = True) -> subprocess.CompletedP
 
 def test_help_version_generic(tmp_path: Path) -> None:
     assert "serve" in run_cli(tmp_path, "--help").stdout
-    assert "2.1.0" in run_cli(tmp_path, "--version").stdout
+    assert "2.1.1" in run_cli(tmp_path, "--version").stdout
     init_help = run_cli(tmp_path, "init", "--help").stdout
     assert "--client CLIENT" in init_help
     assert "Default: all." in init_help
@@ -162,7 +171,10 @@ def test_init_fresh_project_for_each_client(
     project.mkdir()
     result = run_cli(tmp_path, "init", str(project), "--client", client)
     assert f"CREATED {project / relative}" in result.stdout
-    assert (project / relative).exists()
+    policy = (project / relative).read_text()
+    assert all(clause in policy for clause in AUDIT_CLAUSES)
+    if client == "cursor":
+        assert len(policy.splitlines()) <= 50
     assert not (project / ".cursor" / "mcp.json").exists()
     assert not (project / ".mcp.json").exists()
     assert not (project / ".codex").exists()
@@ -217,6 +229,76 @@ def test_init_preserves_existing_guidance_and_creates_backups(tmp_path: Path) ->
     assert list(project.glob("AGENTS.md.backup-*"))
 
 
+@pytest.mark.parametrize(
+    ("client", "relative", "begin", "end"),
+    [
+        (
+            "cursor",
+            ".cursor/rules/opencode-orchestrator.mdc",
+            "<!-- BEGIN opencode-mcp managed cursor policy -->",
+            "<!-- END opencode-mcp managed cursor policy -->",
+        ),
+        (
+            "claude",
+            "CLAUDE.md",
+            "<!-- BEGIN opencode-mcp managed policy -->",
+            "<!-- END opencode-mcp managed policy -->",
+        ),
+        (
+            "codex",
+            "AGENTS.md",
+            "<!-- BEGIN opencode-mcp managed policy -->",
+            "<!-- END opencode-mcp managed policy -->",
+        ),
+    ],
+)
+def test_init_upgrades_old_policy_once_and_preserves_user_text(
+    tmp_path: Path, client: str, relative: str, begin: str, end: str
+) -> None:
+    project = tmp_path / client
+    target = project / relative
+    target.parent.mkdir(parents=True)
+    frontmatter = "---\nalwaysApply: true\n---\n" if client == "cursor" else ""
+    target.write_text(
+        f"{frontmatter}# User text before\n\n{begin}\n"
+        "OpenCode run_task task_status inspect_changes old policy\n"
+        f"{end}\n\n# User text after\n"
+    )
+
+    first = run_cli(tmp_path, "init", str(project), "--client", client)
+    assert f"UPDATED {target}" in first.stdout
+    updated = target.read_text()
+    assert "# User text before" in updated
+    assert "# User text after" in updated
+    assert all(clause in updated for clause in AUDIT_CLAUSES)
+    backups = list(target.parent.glob(f"{target.name}.backup-*"))
+    assert len(backups) == 1
+
+    second = run_cli(tmp_path, "init", str(project), "--client", client)
+    assert f"UNCHANGED {target}" in second.stdout
+    assert target.read_text() == updated
+    assert list(target.parent.glob(f"{target.name}.backup-*")) == backups
+
+
+@pytest.mark.parametrize("client", ["claude", "codex"])
+def test_setup_with_policy_includes_audit_clauses(
+    tmp_path: Path, client: str
+) -> None:
+    project = tmp_path / client
+    project.mkdir()
+    run_cli(
+        tmp_path,
+        "setup",
+        client,
+        "--project",
+        str(project),
+        "--with-policy",
+    )
+    relative = "CLAUDE.md" if client == "claude" else "AGENTS.md"
+    policy = (project / relative).read_text()
+    assert all(clause in policy for clause in AUDIT_CLAUSES)
+
+
 def test_init_dry_run_makes_no_changes(tmp_path: Path) -> None:
     project = tmp_path / "repo"
     project.mkdir()
@@ -236,7 +318,9 @@ def test_init_migrates_known_legacy_cursor_rule(tmp_path: Path) -> None:
 
     result = run_cli(tmp_path, "init", str(project), "--client", "cursor")
     assert f"UPDATED {legacy}" in result.stdout
-    assert "BEGIN opencode-mcp managed cursor policy" in legacy.read_text()
+    migrated = legacy.read_text()
+    assert "BEGIN opencode-mcp managed cursor policy" in migrated
+    assert all(clause in migrated for clause in AUDIT_CLAUSES)
     assert list(rules.glob("orchestrator.mdc.backup-*"))
     assert not (rules / "opencode-orchestrator.mdc").exists()
 

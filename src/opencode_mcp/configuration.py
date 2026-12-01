@@ -32,10 +32,16 @@ POLICY_TEXT = """OpenCode delegation policy:
 - The client remains the orchestrator and is responsible for scope, safety, review,
   and the final answer.
 - Delegate only bounded routine coding tasks suitable for the local worker.
+- Before calling OpenCode, explicitly tell the user that delegation is starting.
 - Before delegation, record baseline `git status --short` and relevant `git diff`;
   explicitly note when the project is not a Git repository.
 - Use exactly: `run_task` → poll `task_status` → `inspect_changes` → review every
   change → run independent relevant tests.
+- After `run_task`, report the returned task ID. After completion, report the final
+  task status and which changes/diff and tests you independently verified.
+- If a task fits this policy but you do not delegate it, briefly explain why.
+- Never claim OpenCode was used unless `run_task` actually succeeded and returned
+  a task ID.
 - Never run a second worker task while one is queued, running, or cancelling.
 - Never delegate secrets, credentials, production access, deploys, destructive
   operations, commits, pushes, Git history changes, or ambiguous security decisions.
@@ -401,7 +407,11 @@ def setup_cursor_policy(project: Path, dry_run: bool) -> dict[str, Any]:
     old = path.read_text(encoding="utf-8") if existed else ""
     if existed and not _is_known_cursor_policy(old):
         raise ValueError(f"refusing to overwrite unmanaged Cursor rule {path}")
-    updated = CURSOR_POLICY_TEXT
+    if CURSOR_BEGIN in old:
+        block = f"{CURSOR_BEGIN}\n{POLICY_TEXT.rstrip()}\n{CURSOR_END}"
+        updated = _replace_marked(old, CURSOR_BEGIN, CURSOR_END, block)
+    else:
+        updated = CURSOR_POLICY_TEXT
     changed = old != updated
     result: dict[str, Any] = {
         "path": str(path),
