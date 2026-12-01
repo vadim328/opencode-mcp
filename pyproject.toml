@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "opencode-mcp"
+version = "2.0.0"
+description = "Safe user-local OpenCode worker bridge for MCP clients"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "mcp>=1.26,<2",
+  "tomli>=2; python_version < '3.11'",
+]
+license = "MIT"
+authors = [{name = "OpenCode MCP maintainers"}]
+
+[project.scripts]
+opencode-mcp = "opencode_mcp.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+asyncio_default_fixture_loop_scope = "function"
