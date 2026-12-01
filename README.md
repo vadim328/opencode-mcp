@@ -49,6 +49,36 @@ profile and restart the shell:
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
+## New project quick start
+
+Configure each MCP client globally once as described below. Then initialize only
+the delegation policies in a new project:
+
+```sh
+mkdir my-project
+cd my-project
+opencode-mcp init . --client cursor
+```
+
+`init` writes project policy only. It does **not** create project MCP
+configuration and does not change the global OpenCode worker, model, or provider.
+The global MCP setup remains shared across projects.
+
+Choose one or more clients with a repeatable or comma-separated `--client`:
+
+```sh
+opencode-mcp init . --client claude
+opencode-mcp init . --client codex
+opencode-mcp init . --client cursor,claude
+opencode-mcp init . --client all
+```
+
+With no path, the current directory is used. With no `--client`, the predictable
+default is `all`, which creates policies for Cursor, Claude Code, and Codex.
+Use a client-specific option when you do not want all three policy files.
+`--dry-run` reports what would be created or updated without writing anything.
+Repeated runs are idempotent.
+
 ## First-time setup
 
 Configure OpenCode for the default LM Studio model and endpoint, then configure
@@ -103,17 +133,20 @@ client when and how to delegate safely; these are separate concerns.
 - Claude `--with-policy` merges a managed block into global
   `~/.claude/CLAUDE.md` or project `CLAUDE.md`.
 - Codex policy is supported only in a project's `AGENTS.md`.
-- Cursor User Rules are managed through the Cursor UI. `opencode-mcp` never
-  changes them automatically; add equivalent delegation rules in
-  **Settings → Cursor Settings → Rules** if desired.
+- `opencode-mcp init --client cursor` creates the project rule
+  `.cursor/rules/opencode-orchestrator.mdc`; it never creates project
+  `.cursor/mcp.json`.
 
 ## Use in new projects
 
-No project files are required after global MCP setup:
+Project MCP files are not required after global MCP setup:
 
 - Cursor: open the project folder.
 - Claude Code: run `cd /path/to/project && claude`.
 - Codex CLI: run `cd /path/to/project && codex`.
+
+Run `opencode-mcp init` when you want the supported clients to apply the managed
+delegation workflow automatically in that project.
 
 The server uses the client's single local workspace root when available,
 Claude's `CLAUDE_PROJECT_DIR`, or the launch directory. A Git repository is

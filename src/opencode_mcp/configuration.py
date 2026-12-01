@@ -22,14 +22,36 @@ POLICY_BEGIN = "<!-- BEGIN opencode-mcp managed policy -->"
 POLICY_END = "<!-- END opencode-mcp managed policy -->"
 CODEX_BEGIN = "# BEGIN opencode-mcp managed server"
 CODEX_END = "# END opencode-mcp managed server"
+CURSOR_BEGIN = "<!-- BEGIN opencode-mcp managed cursor policy -->"
+CURSOR_END = "<!-- END opencode-mcp managed cursor policy -->"
 DEFAULT_ENDPOINT = "http://127.0.0.1:1234/v1"
 DEFAULT_MODEL = "lmstudio/qwen3-coder-30b-a3b-instruct"
 
-POLICY_TEXT = """Delegate only bounded routine coding tasks to `opencode-worker`.
-Before delegation, record baseline git status/diff. Use this exact workflow:
-`run_task` → poll `task_status` → `inspect_changes` → review changes → run tests.
-Never delegate secrets, production access, deploys, destructive operations, commits,
-pushes, or ambiguous high-risk decisions. Never run two worker tasks concurrently.
+POLICY_TEXT = """OpenCode delegation policy:
+
+- The client remains the orchestrator and is responsible for scope, safety, review,
+  and the final answer.
+- Delegate only bounded routine coding tasks suitable for the local worker.
+- Before delegation, record baseline `git status --short` and relevant `git diff`;
+  explicitly note when the project is not a Git repository.
+- Use exactly: `run_task` → poll `task_status` → `inspect_changes` → review every
+  change → run independent relevant tests.
+- Never run a second worker task while one is queued, running, or cancelling.
+- Never delegate secrets, credentials, production access, deploys, destructive
+  operations, commits, pushes, Git history changes, or ambiguous security decisions.
+- Give the worker narrow scope, acceptance criteria, relevant paths, and tests.
+- Treat the worker report as evidence, not proof. Preserve unrelated user changes,
+  and fix or revert unacceptable worker output.
+"""
+
+CURSOR_POLICY_TEXT = f"""---
+description: Safely orchestrate bounded routine work through OpenCode MCP
+alwaysApply: true
+---
+
+{CURSOR_BEGIN}
+{POLICY_TEXT.rstrip()}
+{CURSOR_END}
 """
 
 AGENT_TEXT = """---
@@ -316,6 +338,7 @@ def remove_codex(project: Path | None, dry_run: bool) -> dict[str, Any]:
 
 
 def merge_policy(path: Path, dry_run: bool) -> dict[str, Any]:
+    existed = path.exists()
     text = path.read_text(encoding="utf-8") if path.exists() else ""
     block = f"{POLICY_BEGIN}\n{POLICY_TEXT.rstrip()}\n{POLICY_END}"
     updated = _replace_marked(text, POLICY_BEGIN, POLICY_END, block)
@@ -324,12 +347,89 @@ def merge_policy(path: Path, dry_run: bool) -> dict[str, Any]:
         "path": str(path),
         "changed": changed,
         "backup": None,
+        "existed": existed,
     }
     if changed and not dry_run:
         saved = backup(path)
         atomic_text(path, updated)
         result["backup"] = str(saved) if saved else None
     return result
+
+
+def _is_always_apply_cursor_rule(text: str) -> bool:
+    if not text.startswith("---"):
+        return False
+    finish = text.find("\n---", 3)
+    if finish < 0:
+        return False
+    frontmatter = text[3:finish]
+    return any(
+        line.strip().lower().replace(" ", "") == "alwaysapply:true"
+        for line in frontmatter.splitlines()
+    )
+
+
+def _is_known_cursor_policy(text: str) -> bool:
+    if CURSOR_BEGIN in text or POLICY_BEGIN in text:
+        return True
+    lowered = text.lower()
+    return (
+        "opencode" in lowered
+        and "run_task" in text
+        and "task_status" in text
+        and "inspect_changes" in text
+    )
+
+
+def setup_cursor_policy(project: Path, dry_run: bool) -> dict[str, Any]:
+    rules = project / ".cursor" / "rules"
+    managed = rules / "opencode-orchestrator.mdc"
+    legacy = rules / "orchestrator.mdc"
+
+    path = managed
+    if legacy.exists() and not managed.exists():
+        legacy_text = legacy.read_text(encoding="utf-8")
+        if _is_known_cursor_policy(legacy_text):
+            path = legacy
+        elif _is_always_apply_cursor_rule(legacy_text):
+            raise ValueError(
+                f"refusing to create a second alwaysApply orchestrator rule; "
+                f"review existing {legacy}"
+            )
+
+    existed = path.exists()
+    old = path.read_text(encoding="utf-8") if existed else ""
+    if existed and not _is_known_cursor_policy(old):
+        raise ValueError(f"refusing to overwrite unmanaged Cursor rule {path}")
+    updated = CURSOR_POLICY_TEXT
+    changed = old != updated
+    result: dict[str, Any] = {
+        "path": str(path),
+        "changed": changed,
+        "backup": None,
+        "existed": existed,
+    }
+    if changed and not dry_run:
+        saved = backup(path)
+        atomic_text(path, updated)
+        result["backup"] = str(saved) if saved else None
+    return result
+
+
+def init_project(
+    project: Path, clients: list[str], dry_run: bool = False
+) -> list[dict[str, Any]]:
+    results: list[dict[str, Any]] = []
+    for client in clients:
+        if client == "cursor":
+            results.append(setup_cursor_policy(project, dry_run))
+        elif client == "claude":
+            results.append(merge_policy(project / "CLAUDE.md", dry_run))
+        elif client == "codex":
+            results.append(merge_policy(project / "AGENTS.md", dry_run))
+        else:
+            raise ValueError(f"unsupported init client: {client}")
+    return results
 
 
 def setup_policy(client: str, project: Path | None, dry_run: bool) -> dict[str, Any]:

@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from opencode_mcp import configuration
 from opencode_mcp.configuration import SERVER_NAME
 
 
@@ -22,7 +23,10 @@ def run_cli(home: Path, *args: str, check: bool = True) -> subprocess.CompletedP
 
 def test_help_version_generic(tmp_path: Path) -> None:
     assert "serve" in run_cli(tmp_path, "--help").stdout
-    assert "2.0.0" in run_cli(tmp_path, "--version").stdout
+    assert "2.1.0" in run_cli(tmp_path, "--version").stdout
+    init_help = run_cli(tmp_path, "init", "--help").stdout
+    assert "--client CLIENT" in init_help
+    assert "Default: all." in init_help
     generic = json.loads(run_cli(tmp_path, "config", "generic", "--json").stdout)
     entry = generic["mcpServers"][SERVER_NAME]
     assert entry["args"] == ["serve"]
@@ -141,3 +145,146 @@ def test_doctor_flow(tmp_path: Path) -> None:
         "run_task",
         "task_status",
     ]
+
+
+@pytest.mark.parametrize(
+    ("client", "relative"),
+    [
+        ("cursor", ".cursor/rules/opencode-orchestrator.mdc"),
+        ("claude", "CLAUDE.md"),
+        ("codex", "AGENTS.md"),
+    ],
+)
+def test_init_fresh_project_for_each_client(
+    tmp_path: Path, client: str, relative: str
+) -> None:
+    project = tmp_path / client
+    project.mkdir()
+    result = run_cli(tmp_path, "init", str(project), "--client", client)
+    assert f"CREATED {project / relative}" in result.stdout
+    assert (project / relative).exists()
+    assert not (project / ".cursor" / "mcp.json").exists()
+    assert not (project / ".mcp.json").exists()
+    assert not (project / ".codex").exists()
+
+
+def test_init_all_default_and_idempotency(tmp_path: Path) -> None:
+    project = tmp_path / "repo"
+    project.mkdir()
+    first = run_cli(tmp_path, "init", str(project))
+    assert first.stdout.count("CREATED") == 3
+    cursor = (project / ".cursor/rules/opencode-orchestrator.mdc").read_text()
+    assert "alwaysApply: true" in cursor
+    assert "run_task` → poll `task_status` → `inspect_changes" in cursor
+
+    second = run_cli(tmp_path, "init", str(project))
+    assert second.stdout.count("UNCHANGED") == 3
+    assert not list(project.rglob("*.backup-*"))
+
+
+def test_init_repeatable_and_comma_clients(tmp_path: Path) -> None:
+    project = tmp_path / "repo"
+    project.mkdir()
+    run_cli(
+        tmp_path,
+        "init",
+        str(project),
+        "--client",
+        "cursor,claude",
+        "--client",
+        "codex",
+    )
+    assert (project / ".cursor/rules/opencode-orchestrator.mdc").exists()
+    assert (project / "CLAUDE.md").exists()
+    assert (project / "AGENTS.md").exists()
+
+
+def test_init_preserves_existing_guidance_and_creates_backups(tmp_path: Path) -> None:
+    project = tmp_path / "repo"
+    project.mkdir()
+    claude = project / "CLAUDE.md"
+    agents = project / "AGENTS.md"
+    claude.write_text("# User Claude guidance\n")
+    agents.write_text("# User Codex guidance\n")
+
+    result = run_cli(tmp_path, "init", str(project), "--client", "claude,codex")
+    assert result.stdout.count("UPDATED") == 2
+    assert "# User Claude guidance" in claude.read_text()
+    assert "# User Codex guidance" in agents.read_text()
+    assert "BEGIN opencode-mcp managed policy" in claude.read_text()
+    assert "BEGIN opencode-mcp managed policy" in agents.read_text()
+    assert list(project.glob("CLAUDE.md.backup-*"))
+    assert list(project.glob("AGENTS.md.backup-*"))
+
+
+def test_init_dry_run_makes_no_changes(tmp_path: Path) -> None:
+    project = tmp_path / "repo"
+    project.mkdir()
+    result = run_cli(tmp_path, "init", str(project), "--dry-run")
+    assert result.stdout.count("WOULD CREATE") == 3
+    assert list(project.iterdir()) == []
+
+
+def test_init_migrates_known_legacy_cursor_rule(tmp_path: Path) -> None:
+    project = tmp_path / "repo"
+    rules = project / ".cursor" / "rules"
+    rules.mkdir(parents=True)
+    legacy = rules / "orchestrator.mdc"
+    legacy.write_text(
+        "---\nalwaysApply: true\n---\nOpenCode run_task task_status inspect_changes\n"
+    )
+
+    result = run_cli(tmp_path, "init", str(project), "--client", "cursor")
+    assert f"UPDATED {legacy}" in result.stdout
+    assert "BEGIN opencode-mcp managed cursor policy" in legacy.read_text()
+    assert list(rules.glob("orchestrator.mdc.backup-*"))
+    assert not (rules / "opencode-orchestrator.mdc").exists()
+
+
+def test_init_reports_conflicting_cursor_rule(tmp_path: Path) -> None:
+    project = tmp_path / "repo"
+    rules = project / ".cursor" / "rules"
+    rules.mkdir(parents=True)
+    legacy = rules / "orchestrator.mdc"
+    original = "---\nalwaysApply: true\n---\nUnrelated custom orchestration\n"
+    legacy.write_text(original)
+
+    result = run_cli(
+        tmp_path, "init", str(project), "--client", "cursor", check=False
+    )
+    assert result.returncode == 2
+    assert "second alwaysApply orchestrator rule" in result.stderr
+    assert legacy.read_text() == original
+    assert not (rules / "opencode-orchestrator.mdc").exists()
+
+
+def test_init_malformed_managed_markers_do_not_modify_file(tmp_path: Path) -> None:
+    project = tmp_path / "repo"
+    project.mkdir()
+    claude = project / "CLAUDE.md"
+    original = "User content\n<!-- BEGIN opencode-mcp managed policy -->\nbroken\n"
+    claude.write_text(original)
+
+    result = run_cli(
+        tmp_path, "init", str(project), "--client", "claude", check=False
+    )
+    assert result.returncode == 2
+    assert "managed block markers are malformed" in result.stderr
+    assert claude.read_text() == original
+    assert not list(project.glob("CLAUDE.md.backup-*"))
+
+
+def test_init_write_error_preserves_existing_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "CLAUDE.md"
+    original = "# Existing guidance\n"
+    target.write_text(original)
+
+    def fail_write(path: Path, text: str) -> None:
+        raise PermissionError(f"not writable: {path}")
+
+    monkeypatch.setattr(configuration, "atomic_text", fail_write)
+    with pytest.raises(PermissionError, match="not writable"):
+        configuration.init_project(tmp_path, ["claude"])
+    assert target.read_text() == original

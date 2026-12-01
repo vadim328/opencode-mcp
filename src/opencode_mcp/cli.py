@@ -24,6 +24,7 @@ from .configuration import (
     codex_path,
     cursor_path,
     executable,
+    init_project,
     opencode_version,
     remove_codex,
     remove_json_server,
@@ -55,6 +56,28 @@ def build_parser() -> argparse.ArgumentParser:
 
     serve_parser = sub.add_parser("serve", help="run the stdio MCP server")
     serve_parser.add_argument("--project-root", metavar="PATH")
+
+    init = sub.add_parser(
+        "init",
+        help="add OpenCode delegation policies to a project (no MCP config)",
+        description=(
+            "Add managed OpenCode delegation policies to a project. "
+            "Default: all. This writes Cursor, Claude, and Codex "
+            "policy files but does not write MCP or OpenCode configuration."
+        ),
+    )
+    init.add_argument("path", nargs="?", type=Path, default=Path("."), metavar="PATH")
+    init.add_argument(
+        "--client",
+        action="append",
+        default=[],
+        metavar="CLIENT",
+        help=(
+            "cursor, claude, codex, or all (default: all); repeat the option or "
+            "use comma-separated values"
+        ),
+    )
+    init.add_argument("--dry-run", action="store_true", help="show changes only")
 
     setup = sub.add_parser("setup", help="configure MCP clients or OpenCode")
     setup_sub = setup.add_subparsers(dest="client", required=True)
@@ -116,7 +139,11 @@ def _print_results(results: list[dict[str, Any]], dry_run: bool = False) -> None
         if item.get("skipped"):
             print(f"SKIP {path}: {item['reason']}")
         elif item.get("changed"):
-            prefix = "WOULD CHANGE" if dry_run else "CHANGED"
+            if "existed" in item:
+                action = "UPDATE" if item["existed"] else "CREATE"
+                prefix = f"WOULD {action}" if dry_run else f"{action}D"
+            else:
+                prefix = "WOULD CHANGE" if dry_run else "CHANGED"
             print(f"{prefix} {path}")
             if item.get("backup"):
                 print(f"  backup: {item['backup']}")
@@ -124,6 +151,35 @@ def _print_results(results: list[dict[str, Any]], dry_run: bool = False) -> None
                 print("  reload required: yes")
         else:
             print(f"UNCHANGED {path}")
+
+
+def _init_clients(values: list[str]) -> list[str]:
+    requested = [
+        item.strip().lower()
+        for value in values
+        for item in value.split(",")
+        if item.strip()
+    ] or ["all"]
+    allowed = {"cursor", "claude", "codex", "all"}
+    invalid = sorted(set(requested) - allowed)
+    if invalid:
+        raise ValueError(
+            f"invalid init client(s): {', '.join(invalid)}; "
+            "choose cursor, claude, codex, or all"
+        )
+    if "all" in requested:
+        return ["cursor", "claude", "codex"]
+    return [client for client in ("cursor", "claude", "codex") if client in requested]
+
+
+def _init(args: argparse.Namespace) -> int:
+    project = _project(args.path)
+    assert project is not None
+    clients = _init_clients(args.client)
+    results = init_project(project, clients, args.dry_run)
+    _print_results(results, args.dry_run)
+    print("Policies only: global MCP and OpenCode configuration were not changed.")
+    return 0
 
 
 def _generic(as_json: bool) -> int:
@@ -317,6 +373,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "serve":
             return serve(args.project_root)
+        if args.command == "init":
+            return _init(args)
         if args.command == "setup":
             return _setup(args)
         if args.command == "config":
